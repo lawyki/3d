@@ -6,7 +6,7 @@ Real-time 3D for the web: light traced exactly through a glass prism, plus Blend
 
 ### Glass Prism — [`prism/`](prism/)
 
-One flint-glass prism and a lamp throwing white light at it. Each of about 100,000 photons is traced through the glass on an exact ray, refracted by its own wavelength, so the beam splits into a spectrum where it leaves the glass and nothing ever clips through a surface. Raw WebGL, no library.
+One flint-glass prism and a lamp throwing white light at it. Each of about 100,000 photons is traced through the glass on an exact ray, refracted by its own wavelength, so the beam splits into a spectrum where it leaves the glass and nothing ever clips through a surface. Click (or tap, or press Space) to fire a pulse of light; hold to keep firing. Raw WebGL, no library.
 
 ![The prism](prism/stills/whole.png)
 

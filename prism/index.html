@@ -34,6 +34,7 @@ body {
   user-select: none;
   -webkit-user-select: none;
 }
+#light { mix-blend-mode: screen; }
 #stage canvas {
   position: absolute;
   inset: 0;
@@ -72,6 +73,7 @@ body {
 .views button:hover { color: var(--fg); }
 .views button[aria-pressed="true"] { color: var(--fg); border-color: var(--line-strong); }
 .views button:focus-visible { outline: 1px solid var(--glass); outline-offset: 2px; }
+#lost { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); color: var(--fg); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; background: var(--bg); z-index: 3; }
 #fail {
   position: absolute; inset: 0;
   display: grid; place-items: center;
@@ -83,11 +85,12 @@ body {
   <canvas id="glass"></canvas>
   <canvas id="lamp"></canvas>
   <canvas id="light"></canvas>
+  <div id="lost" hidden>The browser paused the light. Click anywhere to bring it back.</div>
   <div id="fail" hidden>This page needs WebGL 2 to draw the light. Open it in a current browser.</div>
   <div class="hud">
     <div class="readout">
       <span class="row">Dense flint, 60° · n(λ) = 1.7388 + 0.01597/λ² · <b id="r-state">incidence 63.0°</b></span>
-      <span class="row" id="r-hint">Move to aim the beam · click to hold it · scroll to zoom</span>
+      <span class="row" id="r-hint">Move to aim the beam · click to shoot, hold to keep firing · scroll to zoom</span>
     </div>
     <div class="views" role="group" aria-label="View">
       <button type="button" id="v-whole" aria-pressed="true">Whole</button>
@@ -103,8 +106,14 @@ body {
 const stage = document.getElementById('stage');
 const glassCv = document.getElementById('glass');
 const lightCv = document.getElementById('light');
-const gl = lightCv.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'high-performance' });
+const gl = lightCv.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
 if (!gl) { document.getElementById('fail').hidden = false; return; }
+/* A browser with many 3D pages open can take this page's drawing context away. When that happens the
+   page says so, and reloads itself as soon as the context comes back or the reader clicks. */
+const lostEl = document.getElementById('lost');
+lightCv.addEventListener('webglcontextlost', e => { e.preventDefault(); lostEl.hidden = false; });
+lightCv.addEventListener('webglcontextrestored', () => location.reload());
+addEventListener('pointerdown', () => { if (gl.isContextLost()) location.reload(); }, true);
 
 /* ───────────── Geometry: one exact equilateral triangle, side 1, centroid at the origin (y down) ───────────── */
 const HT = Math.sqrt(3) / 2;
@@ -279,7 +288,8 @@ let R_EMIT = 2.2, R_KILL = 2.4;
 
 /* The lamp: a small slit the beam leaves from. It sits on the beam line, as far back from the prism as the
    screen allows, and always clear of the glass. */
-let srcSwell = 1;
+let srcSwell = 1, shotLeft = 0, shotT = 0, lampFlash = 0;
+function shoot() { shotLeft += Math.round(520 * quality); shotT = 0.04; lampFlash = 1; }
 const SLIT = 0.03;             // half width of the slit
 function sourceDist(dx, dy) {
   // how far back along the beam line the edge of the picture is
@@ -322,9 +332,17 @@ function emit(dt) {
   srcSwell = swell;
   const nNew = Math.floor(emitCarry);
   emitCarry -= nNew;
-  for (let p = 0; p < nNew; p++) {
+  // a shot: a dense, bright pulse let go all at once on top of the steady stream
+  let nShot = 0;
+  if (shotLeft > 0) {
+    nShot = Math.min(shotLeft, Math.ceil(shotLeft * Math.min(1, dt / Math.max(shotT, 1e-4))));
+    shotLeft -= nShot; shotT -= dt;
+  }
+  lampFlash *= Math.exp(-dt / 0.12);
+  for (let p = 0; p < nNew + nShot; p++) {
+    const shot = p >= nNew;
     const s = rnd();                                   // moment inside this frame
-    const veil = rnd() < 0.13;
+    const veil = !shot && rnd() < 0.13;
     const thB = thetaPrevFrame + (theta - thetaPrevFrame) * s;
     const th = thB + gauss() * (veil ? 0.0016 : 0.0006);
     const dx = Math.cos(th), dy = Math.sin(th);
@@ -337,8 +355,8 @@ function emit(dt) {
     const x = AIM_X - bx * rs - dy * off, y = AIM_Y - by * rs + dx * off;
     const u = rnd();
     const spark = Math.pow(u, 13);
-    const white = (veil ? 0.085 : 0.1) * LOOK.level * (1 + 11 * spark) / quality;   // most are faint, a few are brilliant
-    const tm = 0.42 + 0.84 * Math.pow(u, 5) + (veil ? 0.2 : 0);
+    const white = (shot ? 0.2 : veil ? 0.085 : 0.1) * LOOK.level * (1 + 11 * spark) / quality;   // most are faint, a few are brilliant
+    const tm = 0.42 + 0.84 * Math.pow(u, 5) + (veil ? 0.2 : shot ? 0.3 : 0);
     const ph = rnd() * 6.2832;
     // an even comb of wavelengths across the band, slid by one random amount per packet: together the comb is
     // white, and over many packets every wavelength is used, so the spectrum has no steps in it
@@ -560,7 +578,7 @@ void main(){
   if (m > 1.0) c = t + (c - t) * ((1.0 - t) / (m - t));   // colours too strong for the screen ease toward white, never clip
   c = mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));   // linear light to screen values
   c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
-  o = vec4(max(c, 0.0), 0.0);                      // alpha 0 on a premultiplied canvas: the light adds to the glass beneath
+  o = vec4(max(c, 0.0), 1.0);                      // an opaque layer of light on black; the page lays it over the glass with a screen blend
 }`;
 function shader(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -612,7 +630,7 @@ gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, IS 
 gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, IS * 4, 16); gl.vertexAttribDivisor(2, 1);
 gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, IS * 4, 24); gl.vertexAttribDivisor(3, 1);
 const vaoFull = gl.createVertexArray();
-gl.clearColor(0, 0, 0, 0);
+gl.clearColor(0, 0, 0, 1);
 
 /* Every streak is rebuilt from the photon's real path: head, then back through its recent bends.
    A drawn segment is always a piece of the path the photon actually took. Where a photon has just
@@ -664,7 +682,7 @@ function buildSegments() {
       inst[k] = x0; inst[k + 1] = y0; inst[k + 2] = x1; inst[k + 3] = y1; inst[k + 4] = f0; inst[k + 5] = f1;
       inst[k + 6] = v; inst[k + 7] = v * 0.97; inst[k + 8] = v * 0.9; inst[k + 9] = size; m++;
     };
-    const hot = 0.75 + 0.25 * srcSwell;
+    const hot = 0.75 + 0.25 * srcSwell + 2.2 * lampFlash;
     put(sx0 - px * SLIT * 0.8, sy0 - py * SLIT * 0.8, sx0 + px * SLIT * 0.8, sy0 + py * SLIT * 0.8, 1, 1, 0.5 * hot, 2.2);
     put(sx0, sy0, sx0, sy0, 1, 1, 1.4 * hot, 4.2);
     put(sx0, sy0, sx0, sy0, 1, 1, 0.1 * hot, 13);        // the soft bloom of the lamp
@@ -736,23 +754,27 @@ function aimFrom(e) {
   userDriving = true;
   thetaTarget = Math.atan2(dy, dx);
 }
-let downAt = null;
-stage.addEventListener('pointermove', e => { if (!locked && !e.target.closest('.views')) aimFrom(e); });
+/* Shooting: pressing fires one dense pulse of photons from the lamp; holding keeps firing. On a touch
+   screen a drag aims and a tap fires. */
+let downAt = null, fireTimer = 0;
+const stopFire = () => { clearInterval(fireTimer); fireTimer = 0; };
+stage.addEventListener('pointermove', e => { if (!e.target.closest('.views')) aimFrom(e); });
 stage.addEventListener('pointerdown', e => {
   if (e.target.closest('.views')) return;
   downAt = [e.clientX, e.clientY];
-  if (e.pointerType !== 'mouse' && !locked) aimFrom(e);
+  if (e.pointerType !== 'mouse') { aimFrom(e); return; }
+  if (e.button !== 0) return;
+  shoot(); stopFire(); fireTimer = setInterval(shoot, 200);
 });
 stage.addEventListener('pointerup', e => {
+  stopFire();
   if (!downAt || e.target.closest('.views')) { downAt = null; return; }
   const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]);
   downAt = null;
-  if (e.pointerType === 'mouse' && moved < 5) {
-    locked = !locked;
-    if (!locked) aimFrom(e);
-    rHint.textContent = locked ? 'Beam held · click to release · scroll to zoom' : 'Move to aim the beam · click to hold it · scroll to zoom';
-  }
+  if (e.pointerType !== 'mouse' && moved < 8) shoot();
 });
+addEventListener('pointerup', stopFire); addEventListener('pointercancel', stopFire); addEventListener('blur', stopFire);
+addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && e.target.tagName !== 'BUTTON' && !e.repeat) { e.preventDefault(); shoot(); } });
 stage.addEventListener('wheel', e => {
   e.preventDefault();
   const r = stage.getBoundingClientRect();
@@ -766,7 +788,7 @@ stage.addEventListener('wheel', e => {
 stage.addEventListener('dblclick', e => { if (!e.target.closest('.views')) setView('whole'); });
 window.addEventListener('resize', resize);
 const coarse = matchMedia('(pointer: coarse)').matches;
-if (coarse) rHint.textContent = 'Drag to aim the beam';
+if (coarse) rHint.textContent = 'Drag to aim the beam · tap to shoot';
 
 /* ───────────── Loop ───────────── */
 let lastT = 0, hudT = 0, fps = 60, manual = false, slowT = 0;
@@ -813,7 +835,7 @@ window.__prism = {
   step, setTheta(t, snap) { userDriving = true; thetaTarget = t; if (snap) theta = t; },
   setView, snapCam() { updateView(10); },
   get fps() { return fps; }, get count() { return count; }, get theta() { return theta; },
-  centralRay, nOf, LOOK, GAINS, sourceDist, get quality() { return quality; }, set quality(v) { quality = v; }, get hdr() { return HDR; },
+  shoot, centralRay, nOf, LOOK, GAINS, sourceDist, get quality() { return quality; }, set quality(v) { quality = v; }, get hdr() { return HDR; },
   record(on) { dbg = on ? [] : null; return dbg; },
   takeEvents() { const d = dbg; if (dbg) dbg = []; return d; },
   // every particle's inside/outside flag against a plain point-in-triangle test
